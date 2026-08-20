@@ -1,3 +1,98 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+> Note: `CLAUDE.md` is a symlink to this file, `AGENTS.md` (upstream OpenClaw convention: every
+> `AGENTS.md` gets a sibling `CLAUDE.md` symlink). The section below is fork-specific context added
+> on top of upstream's own `AGENTS.md`, which follows unchanged starting at "AGENTS.MD" below.
+
+## What this repo is
+
+This is a **fork of [openclaw/openclaw](https://github.com/openclaw/openclaw)** — "OpenClaw", an
+open-source, self-hosted, multi-channel personal AI assistant / gateway (Node.js/TypeScript). It
+connects one or more LLM providers (Anthropic, OpenAI, Gemini, OpenRouter, etc.) to messaging
+channels (WhatsApp, Telegram, Slack, Discord, Signal, iMessage, Matrix, and ~20 others) through a
+single local/self-hosted "Gateway" control plane, plus native macOS/iOS/Android apps under `apps/`.
+
+**Why this fork exists:** `git log` shows a single commit, authored by `railway-app[bot]`,
+titled *"fix: replace type=bind mounts and prefix cache IDs for Railway build (#1)"*. This is the
+signature of Railway's "Deploy on Railway" flow: clicking a Railway template button forks the
+source repo into the user's GitHub account and Railway's bot immediately patches the `Dockerfile`
+so it builds under Railway's BuildKit (Railway doesn't support `--mount=type=bind` the way local
+Docker does, and cache-mount IDs need a project-scoped prefix to avoid cross-project cache
+collisions). In other words: **this fork exists solely so the operator could self-host their own
+OpenClaw Gateway instance on Railway** — it is not a modified/customized version of the product,
+just a deploy target for the same upstream code plus that one Railway build fix. Diff vs upstream
+is effectively just the added `Dockerfile` build-arg/cache-mount changes; there is no product
+customization. `render.yaml` and `fly.toml` are also present (upstream ships example configs for
+Render/Fly.io deploys too), so this same repo can deploy to those platforms as well.
+
+## Tech stack
+
+- **Language:** TypeScript (ESM, strict), some `.mjs` build/tooling scripts.
+- **Runtime:** Node.js **>=22.16** (repo pins Node 24 in Docker; `engines.node` requires `>=22.16.0`).
+- **Package manager:** **pnpm 11.1.0** (pinned via `packageManager` in `package.json`, and
+  required — `pnpm-workspace.yaml` defines the monorepo). Bun is also used for a few build steps
+  (UI a2ui bundling can fall back to pnpm if Bun isn't available/cross-arch).
+- **Monorepo layout** (pnpm workspaces): root package + `ui/` (web dashboard) + `packages/*`
+  (`plugin-sdk`, `sdk`, `memory-host-sdk`, `plugin-package-contract`) + `extensions/*` (133
+  channel/provider/tool plugins, e.g. `telegram`, `discord`, `slack`, `whatsapp`, `matrix`, `codex`).
+  Native apps live separately under `apps/{android,ios,macos,macos-mlx-tts,swabble}`.
+- **Test runner:** Vitest. **Formatter/linter:** `oxfmt` / `oxlint` (not Prettier/ESLint).
+- **Deploy targets present in repo:** Docker (`Dockerfile`, `docker-compose.yml`), Railway (this
+  fork's reason for being), Render (`render.yaml`), Fly.io (`fly.toml`).
+
+## Install / build / run
+
+```bash
+pnpm install --frozen-lockfile   # install deps (monorepo-wide, 127 workspace projects)
+pnpm build                        # node scripts/build-all.mjs
+pnpm openclaw ...                 # run the CLI, or: pnpm dev
+openclaw gateway --port 18789 --verbose   # start the Gateway once built/linked
+```
+
+**Verified in this sandbox (2026-08-20):** `pnpm install --frozen-lockfile` was run with a
+10-minute allowance. It resolved and downloaded ~1266 packages successfully, then **failed** —
+see Known issues below. Because install did not complete, `pnpm build` was not attempted (a full
+`node_modules` is a prerequisite). Node 22.22.2 and pnpm 11.1.0 in this environment already match
+the repo's required versions, so no toolchain mismatch was involved.
+
+### Known issues
+
+- **`pnpm install --frozen-lockfile` fails in network-restricted sandboxes**: it errors on
+  `[ERR_PNPM_FETCH_403] GET https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/<sha>:
+  Forbidden`. One dependency (`libsignal-node`, used by the WhatsApp channel extension) is pinned
+  to a GitHub tarball rather than an npm registry release, and `codeload.github.com` is not on
+  this session's egress allowlist (its proxy status showed a policy-denied 403, not a repo/lockfile
+  problem — see `/root/.ccr/README.md`). **On a normal machine/CI with unrestricted GitHub access
+  this install step is expected to succeed**; this is an environment limitation, not a bug in the
+  repo. If you hit this again in a similarly locked-down sandbox, either allowlist
+  `codeload.github.com`, or if only a partial install is needed, target a subset of workspaces
+  (e.g. skip the `whatsapp` extension) rather than trying to force the full frozen-lockfile install.
+
+## Configuration / env vars
+
+Copy `.env.example` to `.env` (repo-local run) or `~/.openclaw/.env` (daemon install). Nothing is
+required to just build; to actually *run* the Gateway you need at least one model provider key.
+Precedence: process env > `./.env` > `~/.openclaw/.env` > `openclaw.json` `env` block.
+
+- **Gateway:** `OPENCLAW_GATEWAY_TOKEN` (required if binding beyond loopback; auto-generated if
+  blank), or `OPENCLAW_GATEWAY_PASSWORD` as an alternative. Path overrides:
+  `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_HOME`, `OPENCLAW_WORKSPACE_DIR`.
+- **Model providers (set at least one):** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+  `OPENROUTER_API_KEY`, plus several optional others (`ZAI_API_KEY`, `AI_GATEWAY_API_KEY`, etc.).
+- **Channels (only set what you enable):** `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`,
+  `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN`, `MATTERMOST_BOT_TOKEN` + `MATTERMOST_URL`, etc.
+- **Optional tools/voice:** `BRAVE_API_KEY`, `PERPLEXITY_API_KEY`, `FIRECRAWL_API_KEY`,
+  `ELEVENLABS_API_KEY`, `DEEPGRAM_API_KEY`, `INWORLD_API_KEY`.
+- **Deploy-platform env** (set by the platform, not by you): Railway/Render/Fly all set
+  `OPENCLAW_GATEWAY_TOKEN` (generated), `OPENCLAW_STATE_DIR`, `OPENCLAW_WORKSPACE_DIR`, and the
+  service port — see `render.yaml` / `fly.toml` for the exact values each platform injects.
+
+Full list: `.env.example` at repo root (comments explain each var).
+
+---
+
 # AGENTS.MD
 
 Telegraph style. Root rules only. Read scoped `AGENTS.md` before subtree work.
